@@ -166,7 +166,10 @@
         }
 
         async graphqlRequest(query, variables) {
-            var response = await fetch(this.getGraphqlEndpoint(), {
+            await window.brokerManager.ready();
+            var endpoint = this.getGraphqlEndpoint();
+
+            var response = await fetch(endpoint, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ query: query, variables: variables || {} })

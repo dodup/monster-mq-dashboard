@@ -46,18 +46,21 @@ function buildProxyConfig() {
   } catch (e) {
     console.warn('brokers.json not found — using local broker only. Copy src/config/brokers.json.example to src/config/brokers.json to add remote brokers.');
   }
-  // Local broker: proxy /graphql and /graphqlws to localhost:4000
-  proxy['/graphql'] = {
-    target: 'http://localhost:4000',
-    changeOrigin: true,
-    secure: false
-  };
-  proxy['/graphqlws'] = {
-    target: 'ws://localhost:4000',
-    changeOrigin: true,
-    secure: false,
-    ws: true
-  };
+  const localTarget = process.env.VITE_LOCAL_GRAPHQL_TARGET;
+  if (localTarget) {
+    const target = localTarget.replace(/\/$/, '');
+    proxy['/graphql'] = {
+      target,
+      changeOrigin: true,
+      secure: false
+    };
+    proxy['/graphqlws'] = {
+      target: target.replace(/^http/, 'ws'),
+      changeOrigin: true,
+      secure: false,
+      ws: true
+    };
+  }
   return proxy;
 }
 
@@ -86,6 +89,46 @@ export default defineConfig({
   },
   plugins: [{
     name: 'copy-static',
+    configureServer(server) {
+      const svgRoot = resolve(__dirname, 'node_modules/@siemens/ix-icons/dist/ix-icons/svg');
+      const svgRootPrefix = `${svgRoot}/`;
+      const configRoot = resolve(__dirname, 'src/config');
+
+      server.middlewares.use((req, res, next) => {
+        const url = req.url?.split('?')[0] || '';
+
+        if (url.startsWith('/svg/') && url.endsWith('.svg')) {
+          const fileName = decodeURIComponent(url.slice('/svg/'.length));
+          const svgPath = resolve(svgRoot, fileName);
+          if (!svgPath.startsWith(svgRootPrefix) || !existsSync(svgPath)) {
+            res.statusCode = 404;
+            res.end();
+            return;
+          }
+          res.setHeader('Content-Type', 'image/svg+xml');
+          res.end(readFileSync(svgPath));
+          return;
+        }
+
+        if (url === '/config/brokers.json') {
+          const brokersPath = resolve(configRoot, 'brokers.json');
+          if (!existsSync(brokersPath)) {
+            res.statusCode = 404;
+            res.end();
+            return;
+          }
+        }
+
+        if (url === '/graphql' || url === '/graphqlws') {
+          res.statusCode = 503;
+          res.setHeader('Content-Type', 'text/plain');
+          res.end('No local GraphQL proxy is configured. Select a broker from brokers.json or set VITE_LOCAL_GRAPHQL_TARGET.');
+          return;
+        }
+
+        next();
+      });
+    },
     closeBundle() {
       const dest = resolve(__dirname, 'dist');
       copyDir(resolve(__dirname, 'src'), dest);

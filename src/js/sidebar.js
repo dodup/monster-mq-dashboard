@@ -751,6 +751,7 @@ window.registerPageCleanup = function(fn) {
 // ===================== Header auth status =====================
 async function fetchBrokerAuthStatus() {
     try {
+        if (window.brokerManager) await window.brokerManager.ready();
         const endpoint = window.brokerManager ? window.brokerManager.getEndpoint() : '/graphql';
         const token = safeStorage.getItem('monstermq_token');
         const headers = { 'Content-Type': 'application/json' };
@@ -787,6 +788,7 @@ async function fetchBrokerAuthStatus() {
 
 async function fetchBrokerAuthStatusWithoutCurrentUser() {
     try {
+        if (window.brokerManager) await window.brokerManager.ready();
         const endpoint = window.brokerManager ? window.brokerManager.getEndpoint() : '/graphql';
         const response = await fetch(endpoint, {
             method: 'POST',

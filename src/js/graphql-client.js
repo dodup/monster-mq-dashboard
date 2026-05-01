@@ -13,6 +13,15 @@ class GraphQLDashboardClient {
         return '/graphql';
     }
 
+    async resolveEndpoint() {
+        if (this._fixedEndpoint) return this._fixedEndpoint;
+        if (window.brokerManager) {
+            await window.brokerManager.ready();
+            return window.brokerManager.getEndpoint();
+        }
+        return '/graphql';
+    }
+
     // ===================== SESSION EXPIRY HANDLING =====================
 
     /**
@@ -304,9 +313,11 @@ class GraphQLDashboardClient {
         // Clean up query for display (remove extra whitespace)
         const cleanQuery = query.trim().replace(/\s+/g, ' ').replace(/\n/g, ' ');
 
+        const endpoint = await this.resolveEndpoint();
+
         // Debug logging
         console.log('=== GraphQL Request ===');
-        console.log('Endpoint:', this.endpoint);
+        console.log('Endpoint:', endpoint);
         console.log('Operation:', queryName);
         console.log('Query:', cleanQuery);
         console.log('Variables:', JSON.stringify(variables));
@@ -321,7 +332,7 @@ class GraphQLDashboardClient {
         console.log('Request Body:', requestBody);
 
         try {
-            const response = await fetch(this.endpoint, {
+            const response = await fetch(endpoint, {
                 method: 'POST',
                 headers,
                 body: requestBody
