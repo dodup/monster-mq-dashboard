@@ -4,4 +4,5 @@ src/svg/
 
 # Local broker configuration - copy brokers.json.example to brokers.json and customize
 src/config/brokers.json
+src/config/config-instance.json
 .DS_Store

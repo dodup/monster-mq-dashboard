@@ -57,7 +57,11 @@
                 console.warn('Failed to read login redirect reason:', e.message);
             }
 
-            sessionStorage.clear();
+            if (window.clearPageSessionState) {
+                window.clearPageSessionState();
+            } else {
+                sessionStorage.clear();
+            }
             safeStorage.removeItem('monstermq_guest');
 
             if (loginMessage) {

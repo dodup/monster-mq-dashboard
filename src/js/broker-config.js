@@ -1,234 +1,617 @@
-// Broker Configuration Page
+// Broker list configuration page
+
+var BROKER_CONFIG_TOKEN_KEY = 'monstermq_broker_config_token';
 
 class BrokerConfigManager {
     constructor() {
-        this.client = new GraphQLDashboardClient();
+        this.currentToken = '';
+        this._abortController = new AbortController();
+        this._apiSupportsWrite = null;
+        this._authenticated = false;
         this.init();
     }
 
-    async init() {
-        await this.loadConfig();
+    init() {
+        this.currentToken = safeStorage.getItem(BROKER_CONFIG_TOKEN_KEY) || '';
+        this._prepareEvents();
+        this._setEditorLocked(true);
     }
 
-    async loadConfig() {
-        this.showLoading(true);
-        this.hideError();
-        try {
-            const query = `
-                query GetBrokerConfig {
-                    brokerConfig {
-                        nodeId version clustered
-                        tcpPort wsPort tcpsPort wssPort natsPort
-                        sessionStoreType retainedStoreType configStoreType
-                        userManagementEnabled anonymousEnabled
-                        mcpEnabled mcpPort
-                        prometheusEnabled prometheusPort
-                        i3xEnabled i3xPort
-                        graphqlEnabled graphqlPort
-                        metricsEnabled
-                        genAiEnabled genAiProvider genAiModel
-                        postgresUrl postgresUser
-                        crateDbUrl crateDbUser
-                        mongoDbUrl mongoDbDatabase
-                        sqlitePath
-                        kafkaServers
-                    }
+    _prepareEvents() {
+        var tokenInput = document.getElementById('broker-admin-token');
+        if (tokenInput) {
+            tokenInput.value = this.currentToken;
+            tokenInput.addEventListener('input', () => {
+                if (tokenInput.value.trim() !== this.currentToken) {
+                    this._authenticated = false;
+                    this._setEditorLocked(true);
                 }
-            `;
-            const result = await this.client.query(query);
-            if (!result || !result.brokerConfig) throw new Error('Invalid response');
-            this.render(result.brokerConfig);
-        } catch (e) {
-            console.error('Error loading broker config:', e);
-            this.showError('Failed to load configuration: ' + e.message);
+                this._refreshTokenState();
+            });
+        }
+
+        var saveTokenBtn = document.getElementById('save-token-btn');
+        if (saveTokenBtn) {
+            saveTokenBtn.addEventListener('click', () => this.saveToken());
+        }
+
+        var addBtn = document.getElementById('add-broker-btn');
+        if (addBtn) {
+            addBtn.addEventListener('click', () => this.addBrokerRow());
+        }
+
+        var saveBtn = document.getElementById('save-brokers-btn');
+        if (saveBtn) {
+            saveBtn.addEventListener('click', () => this.saveBrokers());
+        }
+
+        var refreshBtn = document.getElementById('refresh-brokers-btn');
+        if (refreshBtn) {
+            refreshBtn.addEventListener('click', () => {
+                this.loadBrokers({ requireAuth: true }).catch((error) => {
+                    this._authenticated = false;
+                    this._setEditorLocked(true);
+                    this.showError(error.message || 'Could not refresh broker configuration.');
+                    this._refreshTokenState();
+                });
+            });
+        }
+
+        const listContainer = document.getElementById('broker-list');
+        if (listContainer) {
+            listContainer.addEventListener('click', (event) => {
+                var removeBtn = event.target.closest('.broker-remove');
+                if (removeBtn) {
+                    this.removeBrokerRow(removeBtn.closest('.broker-row'));
+                }
+
+                var setDefaultBtn = event.target.closest('.broker-set-default');
+                if (setDefaultBtn) {
+                    this.setDefaultBroker(setDefaultBtn.closest('.broker-row'));
+                }
+            });
+        }
+
+        this._refreshTokenState();
+
+        if (window.registerPageCleanup) {
+            window.registerPageCleanup(() => this._abortController.abort());
+        }
+    }
+
+    _navigate(url) {
+        if (window.spaLocation) {
+            window.spaLocation.href = url;
+        } else {
+            window.location.href = url;
+        }
+    }
+
+    showLoading(show) {
+        var loading = document.getElementById('loading-indicator');
+        if (loading) loading.style.display = show ? 'flex' : 'none';
+    }
+
+    showError(message) {
+        var container = document.getElementById('error-message');
+        if (!container) return;
+        if (!message) {
+            container.style.display = 'none';
+            return;
+        }
+
+        var body = container.querySelector('.error-text');
+        if (body) body.textContent = message;
+        container.style.display = 'flex';
+
+        setTimeout(function() {
+            if (container) container.style.display = 'none';
+        }, 8000);
+    }
+
+    clearStatus() {
+        this.showStatus('');
+    }
+
+    showStatus(message, type) {
+        var status = document.getElementById('save-status');
+        if (!status) return;
+        status.textContent = message;
+        status.className = 'save-status ' + (type || '');
+    }
+
+    getAuthHeader() {
+        return this.currentToken ? { 'Authorization': 'Bearer ' + this.currentToken } : {};
+    }
+
+    async saveToken() {
+        var input = document.getElementById('broker-admin-token');
+        if (!input) return;
+
+        var nextToken = input.value.trim();
+        if (!nextToken) {
+            this.showError('Enter an admin token before saving.');
+            return;
+        }
+
+        var previousToken = this.currentToken;
+        this.currentToken = nextToken;
+        this.showError('');
+        this.showStatus('Verifying token...');
+
+        try {
+            await this.loadBrokers({ requireAuth: true });
+            safeStorage.setItem(BROKER_CONFIG_TOKEN_KEY, this.currentToken);
+            this._authenticated = true;
+            this._setEditorLocked(false);
+            this.showStatus('Token verified. Broker configuration unlocked.', 'success');
+        } catch (error) {
+            this.currentToken = previousToken;
+            this._authenticated = false;
+            this._setEditorLocked(true);
+            this.showError(error.message || 'Could not verify admin token.');
+        } finally {
+            this._refreshTokenState();
+        }
+    }
+
+    _refreshTokenState() {
+        var tokenInput = document.getElementById('broker-admin-token');
+        var saveTokenBtn = document.getElementById('save-token-btn');
+        var tokenState = document.getElementById('token-state');
+        var saveBtn = document.getElementById('save-brokers-btn');
+        if (!tokenInput || !saveTokenBtn) return;
+
+        var enteredToken = tokenInput.value.trim();
+        var tokenSaved = !!this.currentToken;
+        var tokenMatchesStored = enteredToken === this.currentToken;
+        var hasTokenToSave = !!enteredToken && !tokenMatchesStored;
+        var hasTokenToUnlock = !!enteredToken && !this._authenticated;
+
+        saveTokenBtn.disabled = !hasTokenToSave && !hasTokenToUnlock;
+        saveTokenBtn.textContent = this._authenticated ? 'Unlocked' : 'Unlock configuration';
+        saveTokenBtn.title = enteredToken ? 'Verify this token and unlock configuration editing.' : 'Enter an admin token to unlock configuration editing.';
+
+        if (tokenState) {
+            if (this._authenticated) {
+                tokenState.textContent = 'Unlocked';
+                tokenState.className = 'token-state';
+            } else if (tokenSaved) {
+                tokenState.textContent = enteredToken ? 'Token ready' : 'No token entered';
+                tokenState.className = enteredToken ? 'token-state empty' : 'token-state empty';
+            } else {
+                tokenState.textContent = enteredToken ? 'Token ready' : 'No token set';
+                tokenState.className = enteredToken ? 'token-state' : 'token-state empty';
+            }
+        }
+
+        if (!saveBtn) return;
+        if (!this._authenticated) {
+            saveBtn.setAttribute('disabled', 'disabled');
+            saveBtn.title = 'Unlock configuration with an admin token before saving.';
+            return;
+        }
+
+        if (this._apiSupportsWrite === false) {
+            return;
+        }
+
+        if (this._apiSupportsWrite === true) {
+            saveBtn.removeAttribute('disabled');
+            saveBtn.title = '';
+        }
+    }
+
+    _setEditorLocked(locked) {
+        var editor = document.getElementById('broker-editor');
+        var lockNotice = document.getElementById('broker-editor-lock-notice');
+        if (editor) editor.style.display = locked ? 'none' : '';
+        if (lockNotice) lockNotice.style.display = locked ? 'block' : 'none';
+
+        var addBtn = document.getElementById('add-broker-btn');
+        var refreshBtn = document.getElementById('refresh-brokers-btn');
+        var saveBtn = document.getElementById('save-brokers-btn');
+        [addBtn, refreshBtn, saveBtn].forEach(function(button) {
+            if (!button) return;
+            button.disabled = locked;
+        });
+
+        if (locked) {
+            var list = document.getElementById('broker-list');
+            if (list) list.innerHTML = '';
+        }
+    }
+
+    async loadBrokers(options) {
+        options = options || {};
+        var requireAuth = options.requireAuth === true;
+
+        if (requireAuth && !this.currentToken) {
+            throw new Error('Enter an admin token before unlocking configuration.');
+        }
+
+        this.showLoading(true);
+        this.showError('');
+        if (!requireAuth) this.clearStatus();
+        this._setSaveCapability(null);
+        this._refreshTokenState();
+
+        try {
+            try {
+                var response = await fetch('/api/brokers', {
+                    cache: 'no-store',
+                    headers: requireAuth ? this.getAuthHeader() : {},
+                    signal: this._abortController.signal
+                });
+
+                if (!response.ok) {
+                    var responseText = await response.text();
+                    var responsePayload = responseText ? JSON.parse(responseText) : {};
+                    if (response.status === 404) {
+                        throw new Error('BROKER_API_NOT_AVAILABLE');
+                    }
+                    throw new Error((responsePayload && responsePayload.error) || ('Failed to load brokers: HTTP ' + response.status));
+                }
+
+                var payload = await response.json();
+                var brokers = Array.isArray(payload?.brokers) ? payload.brokers : [];
+                if (!brokers.length) {
+                    throw new Error('No brokers found');
+                }
+
+                this.renderBrokers(brokers);
+                if (window.brokerManager && typeof window.brokerManager.setBrokers === 'function') {
+                    window.brokerManager.setBrokers(brokers);
+                }
+                this._setSaveCapability(true);
+                this.showStatus('Loaded ' + brokers.length + ' broker(s).');
+                return;
+            } catch (apiError) {
+                if (apiError && apiError.message === 'BROKER_API_NOT_AVAILABLE') {
+                    throw apiError;
+                }
+
+                if (apiError && apiError.name === 'SyntaxError') {
+                    throw new Error('BROKER_API_NOT_AVAILABLE');
+                }
+
+                throw apiError;
+            }
+        } catch (error) {
+            if (error && error.name === 'AbortError') {
+                return;
+            }
+            if (requireAuth) {
+                throw error;
+            }
+            if (error && error.message === 'BROKER_API_NOT_AVAILABLE') {
+                return this._loadBrokersFromStaticFallback();
+            }
+
+            console.error('Error loading broker config:', error);
+            this.showError(error.message || 'Could not load broker config');
         } finally {
             this.showLoading(false);
         }
     }
 
-    render(cfg) {
-        // Node & Cluster
-        this.setText('cfg-node-id', cfg.nodeId);
-        this.setText('cfg-version', cfg.version);
-        this.setEl('cfg-clustered', cfg.clustered
-            ? this.badge('enabled', 'Clustered')
-            : this.badge('disabled', 'Standalone'));
+    async _loadBrokersFromStaticFallback() {
+        var fallbackPaths = [
+            '/config/config.json',
+            '/config/brokers.json'
+        ];
 
-        // MQTT Ports
-        this.setEl('cfg-tcp-port', this.portBadge(cfg.tcpPort));
-        this.setEl('cfg-tcps-port', this.portBadge(cfg.tcpsPort));
-        this.setEl('cfg-ws-port', this.portBadge(cfg.wsPort));
-        this.setEl('cfg-wss-port', this.portBadge(cfg.wssPort));
-        this.setEl('cfg-nats-port', this.portBadge(cfg.natsPort));
+        for (var i = 0; i < fallbackPaths.length; i++) {
+            try {
+                var path = fallbackPaths[i];
+                var fallbackResponse = await fetch(path, {
+                    cache: 'no-store',
+                    signal: this._abortController.signal
+                });
+                if (!fallbackResponse.ok) continue;
 
-        // Storage
-        this.setEl('cfg-session-store', this.storeBadge(cfg.sessionStoreType));
-        this.setEl('cfg-retained-store', this.storeBadge(cfg.retainedStoreType));
-        this.setEl('cfg-config-store', this.storeBadge(cfg.configStoreType));
+                var text = await fallbackResponse.text();
+                var payload = text ? JSON.parse(text) : null;
+                var fallbackBrokers = Array.isArray(payload?.brokers) ? payload.brokers : (Array.isArray(payload) ? payload : []);
+                if (!Array.isArray(fallbackBrokers) || !fallbackBrokers.length) continue;
 
-        // User Management
-        this.setEl('cfg-user-mgmt', cfg.userManagementEnabled
-            ? this.badge('enabled', 'Enabled')
-            : this.badge('disabled', 'Disabled'));
-        this.setEl('cfg-anonymous', cfg.anonymousEnabled
-            ? this.badge('enabled', 'Allowed')
-            : this.badge('disabled', 'Blocked'));
+                this._setSaveCapability(false);
+                this.renderBrokers(fallbackBrokers);
+                if (window.brokerManager && typeof window.brokerManager.setBrokers === 'function') {
+                    window.brokerManager.setBrokers(fallbackBrokers);
+                }
+                this.showStatus('Loaded brokers from static config. Save is disabled in this deployment.', 'warning');
+                return;
+            } catch (error) {
+                if (error && error.name === 'AbortError') {
+                    return;
+                }
+            }
+        }
 
-        // Extensions
-        this.setEl('cfg-graphql', cfg.graphqlEnabled
-            ? `${this.badge('enabled', 'Enabled')} ${this.portLabel(cfg.graphqlPort)}`
-            : this.badge('disabled', 'Disabled'));
-        this.setEl('cfg-mcp', cfg.mcpEnabled
-            ? `${this.badge('enabled', 'Enabled')} ${this.portLabel(cfg.mcpPort)}`
-            : this.badge('disabled', 'Disabled'));
-        this.setEl('cfg-prometheus', cfg.prometheusEnabled
-            ? `${this.badge('enabled', 'Enabled')} ${this.portLabel(cfg.prometheusPort)}`
-            : this.badge('disabled', 'Disabled'));
-        this.setEl('cfg-i3x', cfg.i3xEnabled
-            ? `${this.badge('enabled', 'Enabled')} ${this.portLabel(cfg.i3xPort)}`
-            : this.badge('disabled', 'Disabled'));
-        this.setEl('cfg-metrics', cfg.metricsEnabled
-            ? this.badge('enabled', 'Enabled')
-            : this.badge('disabled', 'Disabled'));
-
-        // GenAI
-        this.setEl('cfg-genai', cfg.genAiEnabled
-            ? this.badge('enabled', 'Enabled')
-            : this.badge('disabled', 'Disabled'));
-        this.setText('cfg-genai-provider', cfg.genAiEnabled && cfg.genAiProvider ? cfg.genAiProvider : '-');
-        this.setText('cfg-genai-model', cfg.genAiEnabled && cfg.genAiModel ? cfg.genAiModel : '-');
-
-        // Databases
-        this.renderDatabases(cfg);
-
-        document.getElementById('config-content').style.display = 'block';
+        throw new Error('Broker API is not available, and static config fallback could not be loaded.');
     }
 
-    renderDatabases(cfg) {
-        const dbs = [];
-        if (cfg.postgresUrl) {
-            dbs.push({ name: 'PostgreSQL', icon: '🐘', items: [
-                { label: 'URL', value: cfg.postgresUrl, mono: true },
-                { label: 'User', value: cfg.postgresUser, mono: true },
-            ]});
-        }
-        if (cfg.crateDbUrl) {
-            dbs.push({ name: 'CrateDB', icon: '📦', items: [
-                { label: 'URL', value: cfg.crateDbUrl, mono: true },
-                { label: 'User', value: cfg.crateDbUser, mono: true },
-            ]});
-        }
-        if (cfg.mongoDbUrl) {
-            dbs.push({ name: 'MongoDB', icon: '🍃', items: [
-                { label: 'URL', value: cfg.mongoDbUrl, mono: true },
-                { label: 'Database', value: cfg.mongoDbDatabase, mono: true },
-            ]});
-        }
-        if (cfg.sqlitePath) {
-            dbs.push({ name: 'SQLite', icon: '💾', items: [
-                { label: 'Path', value: cfg.sqlitePath, mono: true },
-            ]});
-        }
-        if (cfg.kafkaServers) {
-            dbs.push({ name: 'Kafka', icon: '📨', items: [
-                { label: 'Servers', value: cfg.kafkaServers, mono: true },
-            ]});
-        }
-        const container = document.getElementById('cfg-db-list');
-        if (!container) return;
-        if (dbs.length === 0) {
-            container.innerHTML = '<span style="color:var(--text-muted);font-size:0.9rem;">No databases configured</span>';
+    _setSaveCapability(canWrite) {
+        var saveBtn = document.getElementById('save-brokers-btn');
+        if (!saveBtn) return;
+
+        if (canWrite === null) {
+            this._apiSupportsWrite = null;
+            saveBtn.removeAttribute('disabled');
+            saveBtn.textContent = 'Save Changes';
+            saveBtn.title = '';
+            this._refreshTokenState();
             return;
         }
-        container.innerHTML = dbs.map(db => `
-            <div style="margin-bottom:1.25rem;">
-                <div style="display:flex;align-items:center;gap:0.5rem;margin-bottom:0.75rem;">
-                    <span style="font-size:1rem;">${db.icon}</span>
-                    <span style="font-size:0.85rem;font-weight:700;color:var(--text-secondary);text-transform:uppercase;letter-spacing:0.06em;">${db.name}</span>
-                </div>
-                <div class="config-grid">
-                    ${db.items.map(it => `
-                        <div class="config-item" style="${it.label === 'URL' || it.label === 'Path' ? 'grid-column:1/-1;' : ''}">
-                            <span class="label">${it.label}</span>
-                            <span class="value${it.mono ? ' monospace' : ''}" style="word-break:break-all;">${it.value || '-'}</span>
-                        </div>`).join('')}
-                </div>
-            </div>`).join('');
-    }
 
-    badge(type, text) {
-        return `<span class="badge badge-${type}">${text}</span>`;
-    }
-
-    portLabel(port) {
-        return `<span class="badge badge-port">:${port}</span>`;
-    }
-
-    portBadge(port) {
-        if (!port || port === 0) {
-            return `<span class="port-disabled">Disabled</span>`;
+        this._apiSupportsWrite = canWrite;
+        if (canWrite) {
+            saveBtn.removeAttribute('disabled');
+            saveBtn.textContent = 'Save Changes';
+            saveBtn.title = '';
+            this._refreshTokenState();
+            return;
         }
-        return `${this.badge('enabled', 'Active')} ${this.portLabel(port)}`;
+
+        saveBtn.setAttribute('disabled', 'disabled');
+        saveBtn.textContent = 'Save Changes (Unavailable)';
+        saveBtn.title = 'Save is not available in this deployment. This dashboard bundle is served without a writable broker endpoint.';
     }
 
-    storeBadge(type) {
-        if (!type || type === 'NONE') {
-            return `<span class="badge badge-disabled">None</span>`;
+    renderBrokers(brokers) {
+        var list = document.getElementById('broker-list');
+        if (!list) return;
+
+        var rows = brokers.map((broker) => this._rowTemplate(broker)).join('');
+        list.innerHTML = rows;
+        this._syncDefaultState();
+    }
+
+    _rowTemplate(broker) {
+        var name = this.escapeHtml(broker.name || '');
+        var host = this.escapeHtml(broker.host || '');
+        var port = broker.port || 4000;
+        var tls = broker.tls ? 'checked' : '';
+        var endpoint = this.escapeHtml(broker.endpoint || '/graphql');
+        var defaultFlag = broker.default ? 'checked' : '';
+
+        return `
+            <div class="broker-row">
+                <div class="broker-grid">
+                    <label class="broker-field">Name
+                        <input class="form-control broker-name" type="text" value="${name}" placeholder="e.g. Local">
+                    </label>
+                    <label class="broker-field">Host
+                        <input class="form-control broker-host" type="text" value="${host}" placeholder="hostname or IP">
+                    </label>
+                    <label class="broker-field">Port
+                        <input class="form-control broker-port" type="number" min="0" step="1" value="${port}" placeholder="1883">
+                    </label>
+                    <label class="broker-field">TLS
+                        <input class="broker-tls" type="checkbox" ${tls}>
+                    </label>
+                    <label class="broker-field broker-endpoint-wrap">Endpoint
+                        <input class="form-control broker-endpoint" type="text" value="${endpoint}" placeholder="/graphql">
+                    </label>
+                    <label class="broker-field broker-default-wrap">Default
+                        <input type="checkbox" class="broker-default" ${defaultFlag} disabled>
+                    </label>
+                </div>
+
+                <div class="broker-actions">
+                    <button type="button" class="btn btn-secondary broker-set-default" title="Set as default">Set as default</button>
+                    <button type="button" class="btn btn-secondary broker-remove" title="Remove">Remove</button>
+                </div>
+            </div>`;
+    }
+
+    addBrokerRow() {
+        var list = document.getElementById('broker-list');
+        if (!list) return;
+        var temp = document.createElement('div');
+        temp.innerHTML = this._rowTemplate({
+            name: '',
+            host: '',
+            port: 4000,
+            tls: false,
+            endpoint: '/graphql',
+            default: false
+        });
+        list.appendChild(temp.firstElementChild);
+        this._syncDefaultState();
+    }
+
+    removeBrokerRow(row) {
+        if (!row) return;
+        row.remove();
+        this._syncDefaultState();
+    }
+
+    setDefaultBroker(row) {
+        if (!row) return;
+        var defaultInputs = this._getRows().map(function(r) { return r.querySelector('.broker-default'); });
+        defaultInputs.forEach(function(input) {
+            if (!input) return;
+            input.checked = false;
+        });
+        var target = row.querySelector('.broker-default');
+        if (target) target.checked = true;
+    }
+
+    _syncDefaultState() {
+        var rows = this._getRows();
+        if (rows.length === 0) return;
+
+        var hasDefault = rows.some(function(row) {
+            var defaultInput = row.querySelector('.broker-default');
+            return defaultInput && defaultInput.checked;
+        });
+
+        if (!hasDefault) {
+            var firstDefaultInput = rows[0].querySelector('.broker-default');
+            if (firstDefaultInput) firstDefaultInput.checked = true;
         }
-        return `<span class="badge badge-info">${type}</span>`;
+
+        var removeButtons = rows.map(function(row) { return row.querySelector('.broker-remove'); });
+        var onlyOne = rows.length === 1;
+        removeButtons.forEach(function(button) {
+            if (button) button.disabled = onlyOne;
+        });
+
+        var setDefaultButtons = rows.map(function(row) { return row.querySelector('.broker-set-default'); });
+        setDefaultButtons.forEach(function(button) {
+            if (button) button.disabled = onlyOne;
+        });
     }
 
-    setText(id, value) {
-        const el = document.getElementById(id);
-        if (el) el.textContent = value ?? '-';
+    _getRows() {
+        return Array.from(document.querySelectorAll('.broker-row'));
     }
 
-    setEl(id, html) {
-        const el = document.getElementById(id);
-        if (el) el.innerHTML = html;
+    _collectBrokers() {
+        var rows = this._getRows();
+        if (rows.length === 0) {
+            throw new Error('At least one broker is required');
+        }
+
+        var seenNames = {};
+        var brokers = [];
+
+        for (var i = 0; i < rows.length; i++) {
+            var row = rows[i];
+            var nameInput = row.querySelector('.broker-name');
+            var hostInput = row.querySelector('.broker-host');
+            var portInput = row.querySelector('.broker-port');
+            var tlsInput = row.querySelector('.broker-tls');
+            var endpointInput = row.querySelector('.broker-endpoint');
+            var defaultInput = row.querySelector('.broker-default');
+
+            if (!nameInput || !hostInput || !portInput || !tlsInput || !endpointInput || !defaultInput) {
+                throw new Error('Malformed broker row. Reload the page and try again.');
+            }
+
+            var name = nameInput.value.trim();
+            if (!name) {
+                throw new Error('Broker name is required on every row');
+            }
+            if (seenNames[name]) {
+                throw new Error('Duplicate broker name: ' + name);
+            }
+            seenNames[name] = true;
+
+            var host = hostInput.value.trim();
+            var rawPort = Number(portInput.value);
+            var port = Number.isFinite(rawPort) && Number.isInteger(rawPort) ? rawPort : 0;
+
+            if (host && !port) {
+                throw new Error('Port must be a positive integer for broker "' + name + '".');
+            }
+
+            var endpoint = endpointInput.value.trim() || '/graphql';
+
+            brokers.push({
+                name: name,
+                host: host,
+                port: port,
+                tls: tlsInput.checked,
+                endpoint: endpoint,
+                default: !!defaultInput.checked
+            });
+        }
+
+        if (!brokers.some(function(b) { return b.default; }) && brokers.length) {
+            brokers[0].default = true;
+        }
+
+        return brokers;
+    }
+
+    async saveBrokers() {
+        var tokenInput = document.getElementById('broker-admin-token');
+        if (tokenInput) {
+            this.currentToken = tokenInput.value.trim();
+        }
+
+        if (this._apiSupportsWrite === false) {
+            this.showError('Saving brokers is not available in this deployment. Edit brokers.json or the served config directly.');
+            return;
+        }
+
+        if (this._apiSupportsWrite === null) {
+            this.showError('Save capability is not known yet. Load broker configuration first, then try again.');
+            return;
+        }
+
+        if (!this.currentToken) {
+            this.showError('A save token is required. Fill in the token field and click Save token.');
+            return;
+        }
+
+        var saveBtn = document.getElementById('save-brokers-btn');
+        if (saveBtn) {
+            saveBtn.setAttribute('disabled', 'disabled');
+        }
+
+        try {
+            var payload = this._collectBrokers();
+
+            var response = await fetch('/api/brokers', {
+                method: 'POST',
+                headers: Object.assign({
+                    'Content-Type': 'application/json'
+                }, this.getAuthHeader()),
+                body: JSON.stringify({ brokers: payload }),
+                signal: this._abortController.signal
+            });
+
+            var result = {};
+            try {
+                var responseText = await response.text();
+                result = responseText ? JSON.parse(responseText) : {};
+            } catch (error) {
+                result = {};
+            }
+
+            if (!response.ok) {
+                throw new Error(result && result.error || ('HTTP ' + response.status));
+            }
+
+            var saved = Array.isArray(result && result.brokers) ? result.brokers : payload;
+            this.renderBrokers(saved);
+            if (window.brokerManager && typeof window.brokerManager.setBrokers === 'function') {
+                window.brokerManager.setBrokers(saved);
+            } else if (window.brokerManager && typeof window.brokerManager.refreshConfig === 'function') {
+                await window.brokerManager.refreshConfig();
+            }
+            this.showStatus('Broker configuration saved.', 'success');
+        } catch (error) {
+            if (error && error.name === 'AbortError') {
+                return;
+            }
+            console.error('Error saving broker config:', error);
+            this.showError(error.message || 'Failed to save broker configuration.');
+        } finally {
+            if (saveBtn) {
+                if (this._authenticated) {
+                    saveBtn.removeAttribute('disabled');
+                }
+            }
+            this._syncDefaultState();
+        }
     }
 
     escapeHtml(value) {
-        if (typeof value !== 'string') return value;
-        return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+        return String(value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#039;');
     }
-
-    showLoading(show) { const el = document.getElementById('loading-indicator'); if (el) el.style.display = show ? 'flex' : 'none'; }
-    showError(message) {
-        // Also update the inline error div if present
-        var errorDiv = document.getElementById('error-message');
-        if (errorDiv) {
-            var errorText = errorDiv.querySelector('.error-text');
-            if (errorText) errorText.textContent = message;
-            errorDiv.style.display = 'flex';
-        }
-
-        // Show a fixed-position toast so the error is always visible
-        var existing = document.getElementById('error-toast');
-        if (existing) existing.remove();
-
-        var toast = document.createElement('div');
-        toast.id = 'error-toast';
-        toast.style.cssText = 'position:fixed;top:20px;left:50%;transform:translateX(-50%);background:var(--monster-red,#EF4444);color:#fff;padding:14px 24px;border-radius:8px;box-shadow:0 4px 12px rgba(0,0,0,0.4);z-index:10000;font-size:0.9rem;max-width:600px;display:flex;align-items:center;gap:10px;animation:slideDown 0.3s ease-out;';
-        toast.innerHTML = '<span style="font-size:1.2rem;">&#9888;</span><span>' + message + '</span><button onclick="this.parentElement.remove()" style="background:none;border:none;color:#fff;cursor:pointer;margin-left:auto;font-size:1.1rem;line-height:1;padding:0 4px;">&times;</button>';
-
-        // Add animation
-        if (!document.getElementById('error-toast-style')) {
-            var style = document.createElement('style');
-            style.id = 'error-toast-style';
-            style.textContent = '@keyframes slideDown{from{transform:translateX(-50%) translateY(-100%);opacity:0;}to{transform:translateX(-50%) translateY(0);opacity:1;}}';
-            document.head.appendChild(style);
-        }
-
-        document.body.appendChild(toast);
-
-        setTimeout(function() {
-            if (toast.parentElement) toast.remove();
-            if (errorDiv) errorDiv.style.display = 'none';
-        }, 8000);
-    }
-    hideError() { const e = document.getElementById('error-message'); if (e) e.style.display = 'none'; }
 }
 
 let brokerConfigManager;
-document.addEventListener('DOMContentLoaded', () => { brokerConfigManager = new BrokerConfigManager(); });
+document.addEventListener('DOMContentLoaded', function() {
+    brokerConfigManager = new BrokerConfigManager();
+});

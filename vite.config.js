@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite';
 import { resolve, join } from 'path';
-import { readdirSync, readFileSync, copyFileSync, mkdirSync, existsSync, statSync } from 'fs';
+import { readdirSync, readFileSync, writeFileSync, copyFileSync, mkdirSync, existsSync, statSync } from 'fs';
 
 // Recursively copy files, skipping those already produced by rollup
 function copyDir(src, dest) {
@@ -19,11 +19,162 @@ function copyDir(src, dest) {
   }
 }
 
+const BROKERS_JSON_PATH = resolve(__dirname, 'src/config/brokers.json');
+const BROKER_DASHBOARD_CONFIG_PATH = resolve(__dirname, 'src/config/config.json');
+const BROKER_DASHBOARD_INSTANCE_CONFIG_PATH = resolve(__dirname, 'src/config/config-instance.json');
+
+function normalizeBrokerEntry(rawBroker, index) {
+  if (!rawBroker || typeof rawBroker !== 'object') return null;
+
+  const name = typeof rawBroker.name === 'string' ? rawBroker.name.trim() : '';
+  if (!name) return null;
+
+  const host = typeof rawBroker.host === 'string' ? rawBroker.host.trim() : '';
+  const rawPort = rawBroker.port;
+  const parsedPort = Number(rawPort);
+  const port = Number.isFinite(parsedPort) && parsedPort > 0 && Number.isInteger(parsedPort)
+    ? parsedPort
+    : 0;
+  const tls = rawBroker.tls === true;
+  const endpoint = typeof rawBroker.endpoint === 'string' && rawBroker.endpoint.trim()
+    ? rawBroker.endpoint.trim()
+    : '/graphql';
+
+  return {
+    name,
+    host,
+    port,
+    tls,
+    endpoint,
+    default: false,
+    __sourceIndex: index
+  };
+}
+
+function normalizeBrokersList(rawBrokers) {
+  if (!Array.isArray(rawBrokers)) return [];
+
+  const normalized = [];
+  const seenNames = new Set();
+
+  for (let i = 0; i < rawBrokers.length; i++) {
+    const broker = normalizeBrokerEntry(rawBrokers[i], i);
+    if (!broker) continue;
+    if (seenNames.has(broker.name)) continue;
+    seenNames.add(broker.name);
+    normalized.push(broker);
+  }
+
+  const requestedDefault = normalized.findIndex((entry) => rawBrokers[entry.__sourceIndex]?.default === true);
+  if (requestedDefault >= 0) {
+    normalized.forEach((entry, idx) => {
+      entry.default = idx === requestedDefault;
+    });
+  } else if (normalized.length > 0) {
+    normalized[0].default = true;
+  }
+
+  return normalized.map(({ __sourceIndex, ...entry }) => entry);
+}
+
+function readJsonConfig(configPath) {
+  try {
+    const content = readFileSync(configPath, 'utf-8');
+    return JSON.parse(content);
+  } catch (e) {
+    return null;
+  }
+}
+
+function readDashboardConfig() {
+  const brokersFileConfig = (() => {
+    const parsedBrokersFile = readJsonConfig(BROKERS_JSON_PATH);
+    return Array.isArray(parsedBrokersFile) ? parsedBrokersFile : [];
+  })();
+
+  const fallbackConfig = {
+    adminToken: '',
+    brokers: brokersFileConfig
+  };
+
+  const fileConfig = readJsonConfig(BROKER_DASHBOARD_INSTANCE_CONFIG_PATH) || readJsonConfig(BROKER_DASHBOARD_CONFIG_PATH) || fallbackConfig;
+  return {
+    adminToken: typeof fileConfig.adminToken === 'string' ? fileConfig.adminToken : '',
+    brokers: Array.isArray(fileConfig.brokers) ? fileConfig.brokers : fallbackConfig.brokers
+  };
+}
+
+function getDashboardAdminToken(config) {
+  return (typeof config.adminToken === 'string' ? config.adminToken : '').trim();
+}
+
+function writeDashboardConfig(updatedBrokers, existingConfig) {
+  const normalized = normalizeBrokersList(updatedBrokers);
+  const source = {
+    ...(typeof existingConfig === 'object' && existingConfig ? existingConfig : {}),
+    brokers: normalized,
+    version: Date.now()
+  };
+
+  writeFileSync(BROKER_DASHBOARD_INSTANCE_CONFIG_PATH, JSON.stringify(source, null, 2));
+
+  return normalized;
+}
+
+function getAuthToken(req) {
+  const header = req.headers?.authorization || '';
+  if (typeof header === 'string' && header.startsWith('Bearer ')) {
+    return header.slice('Bearer '.length).trim();
+  }
+  if (typeof header === 'string' && header.trim()) return header.trim();
+
+  const dashboardToken = req.headers?.['x-dashboard-token'];
+  return typeof dashboardToken === 'string' ? dashboardToken.trim() : '';
+}
+
+async function readJsonBody(req) {
+  return await new Promise((resolve, reject) => {
+    let data = '';
+
+    req.on('data', (chunk) => {
+      data += chunk;
+      if (data.length > 5_000_000) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+      }
+    });
+
+    req.on('end', () => {
+      if (!data) {
+        resolve({});
+        return;
+      }
+
+      try {
+        resolve(JSON.parse(data));
+      } catch (e) {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+
+    req.on('error', (error) => {
+      reject(error);
+    });
+  });
+}
+
+function sendJson(res, statusCode, payload) {
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.end(JSON.stringify(payload));
+}
+
 // Build proxy entries from brokers.json
 function buildProxyConfig() {
   const proxy = {};
   try {
-    const brokers = JSON.parse(readFileSync(resolve(__dirname, 'src/config/brokers.json'), 'utf-8'));
+    const config = readDashboardConfig();
+    const brokers = normalizeBrokersList(config.brokers);
     for (const broker of brokers) {
       if (!broker.host) continue; // Local broker only works in production (served by broker)
 
@@ -94,8 +245,72 @@ export default defineConfig({
       const svgRootPrefix = `${svgRoot}/`;
       const configRoot = resolve(__dirname, 'src/config');
 
-      server.middlewares.use((req, res, next) => {
+      server.middlewares.use(async (req, res, next) => {
         const url = req.url?.split('?')[0] || '';
+
+        if (url === '/api/brokers') {
+          try {
+            const method = req.method || 'GET';
+            const config = readDashboardConfig();
+
+            if (method === 'GET') {
+              const providedToken = getAuthToken(req);
+              if (providedToken) {
+                const expectedToken = getDashboardAdminToken(config);
+                if (!expectedToken) {
+                  sendJson(res, 403, {
+                    error: 'Broker admin token is not configured. Set config.json:adminToken or config-instance.json:adminToken to enable broker list updates.'
+                  });
+                  return;
+                }
+                if (providedToken !== expectedToken) {
+                  sendJson(res, 401, { error: 'Invalid broker admin token.' });
+                  return;
+                }
+              }
+              const brokers = normalizeBrokersList(config.brokers);
+              sendJson(res, 200, { brokers });
+              return;
+            }
+
+            if (method !== 'PUT' && method !== 'POST') {
+              res.statusCode = 405;
+              res.setHeader('Allow', 'GET, POST, PUT');
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.end(JSON.stringify({ error: 'Method not allowed' }));
+              return;
+            }
+
+            const expectedToken = getDashboardAdminToken(config);
+            if (!expectedToken) {
+              sendJson(res, 403, {
+                error: 'Broker admin token is not configured. Set config.json:adminToken or config-instance.json:adminToken to enable broker list updates.'
+              });
+              return;
+            }
+
+            const providedToken = getAuthToken(req);
+            if (providedToken !== expectedToken) {
+              sendJson(res, 401, { error: 'Invalid broker admin token.' });
+              return;
+            }
+
+            const body = await readJsonBody(req);
+            const nextBrokers = body?.brokers ?? body;
+            const normalized = normalizeBrokersList(nextBrokers);
+            if (!Array.isArray(nextBrokers) || normalized.length === 0) {
+              sendJson(res, 400, { error: 'Payload must contain a non-empty brokers array.' });
+              return;
+            }
+
+            const savedBrokers = writeDashboardConfig(normalized, config);
+            sendJson(res, 200, { brokers: savedBrokers });
+            return;
+          } catch (e) {
+            sendJson(res, 500, { error: e.message || 'Failed to process /api/brokers request.' });
+            return;
+          }
+        }
 
         if (url.startsWith('/svg/') && url.endsWith('.svg')) {
           const fileName = decodeURIComponent(url.slice('/svg/'.length));

@@ -1,8 +1,8 @@
 /**
  * BrokerManager — manages broker endpoint selection for the dashboard.
  *
- * Brokers are defined in config/brokers.json (shipped with the dashboard).
- * The active broker is stored in localStorage.
+ * Brokers are loaded from /api/brokers in dev (with fallback to
+ * /config/brokers.json), and the active broker is stored per browser tab.
  * Auth credentials (token, username, etc.) are stored per broker so
  * switching back to a previously authenticated broker re-uses the session.
  *
@@ -13,6 +13,60 @@
 
 var AUTH_KEYS = ['token', 'username', 'isAdmin', 'guest', 'userManagementEnabled'];
 
+function normalizeBrokerList(rawBrokers) {
+    var result = [];
+    var names = {};
+
+    if (!Array.isArray(rawBrokers)) return result;
+
+    for (var i = 0; i < rawBrokers.length; i++) {
+        var b = rawBrokers[i];
+        if (!b || typeof b !== 'object') continue;
+
+        var name = (typeof b.name === 'string' ? b.name : '').trim();
+        if (!name || names[name]) continue;
+        names[name] = true;
+
+        var host = (typeof b.host === 'string' ? b.host : '').trim();
+        var rawPort = parseInt(b.port, 10);
+        var port = Number.isFinite(rawPort) && rawPort > 0 ? rawPort : 0;
+
+        result.push({
+            name: name,
+            host: host,
+            port: port,
+            tls: b.tls === true,
+            endpoint: typeof b.endpoint === 'string' && b.endpoint.trim() ? b.endpoint.trim() : '/graphql',
+            default: b.default === true
+        });
+    }
+
+    var hasDefault = false;
+    for (var j = 0; j < result.length; j++) {
+        if (result[j].default) {
+            hasDefault = true;
+            break;
+        }
+    }
+
+    if (!hasDefault && result.length > 0) {
+        result[0].default = true;
+    }
+
+    return result;
+}
+
+function mergeDefaultLocal(rawBrokers) {
+    var defaultLocal = { name: 'Local', host: '', port: 0, tls: false, default: true, endpoint: '/graphql' };
+
+    if (!Array.isArray(rawBrokers) || rawBrokers.length === 0) {
+        return [defaultLocal];
+    }
+
+    var hasLocal = rawBrokers.some(function(b) { return b.name === 'Local'; });
+    return hasLocal ? rawBrokers : [defaultLocal].concat(rawBrokers);
+}
+
 class BrokerManager {
     constructor() {
         this.STORAGE_KEY_ACTIVE = 'monstermq_active_broker';
@@ -22,30 +76,68 @@ class BrokerManager {
     }
 
     async _loadConfig() {
-        // Default "Local" broker uses relative URLs (same origin as dashboard).
-        // Production strips brokers.json from the build, so this default applies
-        // when the broker serves the dashboard. In dev (Vite), brokers.json may
-        // include an explicit Local entry pointing at the actual broker URL.
-        var defaultLocal = { name: 'Local', host: '', port: 0, tls: false, default: true };
+        var defaultLocal = { name: 'Local', host: '', port: 0, tls: false, default: true, endpoint: '/graphql' };
+        var loadedFromApi = false;
+
         try {
-            var resp = await fetch('/config/brokers.json', { cache: 'no-store' });
-            if (resp.ok) {
-                var remote = await resp.json();
-                var hasUserLocal = remote.some(function(b) { return b.name === 'Local'; });
-                this.configBrokers = hasUserLocal ? remote : [defaultLocal].concat(remote);
-            } else {
-                this.configBrokers = [defaultLocal];
+            var apiResponse = await fetch('/api/brokers', { cache: 'no-store' });
+            if (apiResponse.ok) {
+                var apiPayload = await apiResponse.json();
+                var apiBrokers = Array.isArray(apiPayload && apiPayload.brokers) ? apiPayload.brokers : apiPayload;
+                if (Array.isArray(apiBrokers) && apiBrokers.length > 0) {
+                    this.setBrokers(apiBrokers);
+                    loadedFromApi = true;
+                }
             }
         } catch (e) {
-            console.warn('BrokerManager: could not load brokers.json', e);
-            this.configBrokers = [defaultLocal];
+            console.debug('BrokerManager: /api/brokers load failed, falling back to /config/brokers.json', e);
         }
-        this.loaded = true;
+
+        if (!loadedFromApi) {
+            try {
+                var resp = await fetch('/config/brokers.json', { cache: 'no-store' });
+                if (resp.ok) {
+                    var remote = await resp.json();
+                    this.setBrokers(Array.isArray(remote) ? remote : []);
+                } else {
+                    this.setBrokers([defaultLocal]);
+                }
+            } catch (e) {
+                console.warn('BrokerManager: could not load brokers.json', e);
+                this.setBrokers([defaultLocal]);
+            }
+        }
+    }
+
+    async refreshConfig() {
+        this._loadPromise = this._loadConfig();
+        await this._loadPromise;
     }
 
     /** Wait until config is loaded */
     async ready() {
         await this._loadPromise;
+    }
+
+    setBrokers(rawBrokers) {
+        this.configBrokers = mergeDefaultLocal(normalizeBrokerList(rawBrokers));
+        this._ensureActiveBrokerExists();
+        this.loaded = true;
+    }
+
+    _ensureActiveBrokerExists() {
+        if (!this.configBrokers || this.configBrokers.length === 0) {
+            this.configBrokers = [{ name: 'Local', host: '', port: 0, tls: false, default: true, endpoint: '/graphql' }];
+            safeStorage.removeItem(this.STORAGE_KEY_ACTIVE);
+            return;
+        }
+
+        var activeId = this.getActiveBrokerId();
+        var hasActive = activeId ? this.configBrokers.some(function(b) { return b.name === activeId; }) : false;
+        if (hasActive) return;
+
+        var fallback = this.configBrokers.find(function(b) { return b.default; }) || this.configBrokers[0];
+        this.setActiveBroker(fallback.name);
     }
 
     /** Get all configured brokers */
@@ -74,7 +166,7 @@ class BrokerManager {
         }
 
         var defaultBroker = all.find(function(b) { return b.default; });
-        return defaultBroker || all[0] || { name: 'Local', host: '', port: 4000, tls: false };
+        return defaultBroker || all[0] || { name: 'Local', host: '', port: 4000, tls: false, endpoint: '/graphql' };
     }
 
     /**
@@ -178,7 +270,11 @@ class BrokerManager {
         // Restore target broker's auth
         this.restoreAuthForBroker(name);
 
-        sessionStorage.clear();
+        if (window.clearPageSessionState) {
+            window.clearPageSessionState();
+        } else {
+            sessionStorage.clear();
+        }
         return true;
     }
 }

@@ -7,10 +7,23 @@
 class StorageManager {
     constructor() {
         this.memoryStorage = {};
+        this.sessionMemoryStorage = {};
+        this.tabScopedKeys = new Set([
+            'monstermq_active_broker',
+            'monstermq_token',
+            'monstermq_username',
+            'monstermq_isAdmin',
+            'monstermq_guest',
+            'monstermq_userManagementEnabled'
+        ]);
         this.isSupported = this.checkSupport();
+        this.isSessionSupported = this.checkSessionSupport();
 
         if (!this.isSupported) {
             console.warn('localStorage is not available. Using in-memory fallback.');
+        }
+        if (!this.isSessionSupported) {
+            console.warn('sessionStorage is not available. Using in-memory fallback for tab-scoped state.');
         }
     }
 
@@ -25,7 +38,35 @@ class StorageManager {
         }
     }
 
+    checkSessionSupport() {
+        try {
+            const testKey = '__monstermq_session_test__';
+            sessionStorage.setItem(testKey, testKey);
+            sessionStorage.removeItem(testKey);
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    isTabScopedKey(key) {
+        return this.tabScopedKeys.has(key);
+    }
+
     setItem(key, value) {
+        if (this.isTabScopedKey(key)) {
+            if (this.isSessionSupported) {
+                try {
+                    sessionStorage.setItem(key, value);
+                    return;
+                } catch (e) {
+                    console.warn(`Failed to save to sessionStorage: ${e.message}`);
+                }
+            }
+            this.sessionMemoryStorage[key] = value;
+            return;
+        }
+
         if (this.isSupported) {
             try {
                 localStorage.setItem(key, value);
@@ -39,6 +80,17 @@ class StorageManager {
     }
 
     getItem(key) {
+        if (this.isTabScopedKey(key)) {
+            if (this.isSessionSupported) {
+                try {
+                    return sessionStorage.getItem(key);
+                } catch (e) {
+                    return this.sessionMemoryStorage[key] || null;
+                }
+            }
+            return this.sessionMemoryStorage[key] || null;
+        }
+
         if (this.isSupported) {
             try {
                 return localStorage.getItem(key);
@@ -50,6 +102,20 @@ class StorageManager {
     }
 
     removeItem(key) {
+        if (this.isTabScopedKey(key)) {
+            if (this.isSessionSupported) {
+                try {
+                    sessionStorage.removeItem(key);
+                    return;
+                } catch (e) {
+                    delete this.sessionMemoryStorage[key];
+                    return;
+                }
+            }
+            delete this.sessionMemoryStorage[key];
+            return;
+        }
+
         if (this.isSupported) {
             try {
                 localStorage.removeItem(key);
@@ -76,6 +142,28 @@ class StorageManager {
 
 // Expose a global instance
 window.safeStorage = new StorageManager();
+
+window.clearPageSessionState = function() {
+    const preserved = {};
+    const keys = window.safeStorage ? Array.from(window.safeStorage.tabScopedKeys) : [];
+
+    keys.forEach(function(key) {
+        const value = safeStorage.getItem(key);
+        if (value !== null) preserved[key] = value;
+    });
+
+    try {
+        sessionStorage.clear();
+    } catch (e) {
+        if (window.safeStorage) {
+            window.safeStorage.sessionMemoryStorage = {};
+        }
+    }
+
+    Object.keys(preserved).forEach(function(key) {
+        safeStorage.setItem(key, preserved[key]);
+    });
+};
 
 /**
  * SPA-aware location proxy.

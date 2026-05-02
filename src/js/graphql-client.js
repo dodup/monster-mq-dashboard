@@ -179,7 +179,11 @@ class GraphQLDashboardClient {
         safeStorage.removeItem('monstermq_token');
         safeStorage.removeItem('monstermq_username');
         safeStorage.removeItem('monstermq_isAdmin');
-        sessionStorage.clear();
+        if (window.clearPageSessionState) {
+            window.clearPageSessionState();
+        } else {
+            sessionStorage.clear();
+        }
 
         // Create modal overlay
         const modal = document.createElement('div');

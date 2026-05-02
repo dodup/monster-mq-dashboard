@@ -121,7 +121,11 @@ class SidebarManager {
         safeStorage.removeItem('monstermq_guest');
         safeStorage.removeItem('monstermq_userManagementEnabled');
         if (window.brokerManager) window.brokerManager.saveAuthForBroker();
-        sessionStorage.clear();
+        if (window.clearPageSessionState) {
+            window.clearPageSessionState();
+        } else {
+            sessionStorage.clear();
+        }
     }
 
     async updateAuthStatusIndicator() {
@@ -224,7 +228,6 @@ class SidebarManager {
             {
                 section: 'System', sectionIcon: 'maintenance',
                 items: [
-                    { href: '/pages/broker-config.html', icon: 'cogwheel', text: 'Configuration' },
                     { href: '/pages/users.html', icon: 'user-settings', text: 'Users', id: 'users-nav-link', adminOnly: true },
                     { isUserItem: true }
                 ]
@@ -706,7 +709,11 @@ ${exports}
         safeStorage.removeItem('monstermq_username');
         safeStorage.removeItem('monstermq_isAdmin');
         safeStorage.removeItem('monstermq_guest');
-        sessionStorage.clear();
+        if (window.clearPageSessionState) {
+            window.clearPageSessionState();
+        } else {
+            sessionStorage.clear();
+        }
         window.location.href = '/pages/login.html';
     }
 }

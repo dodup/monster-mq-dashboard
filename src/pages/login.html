@@ -148,6 +148,22 @@
         .guest-link:hover {
             text-decoration: underline;
         }
+        .broker-config-link-wrap {
+            margin-top: 1.5rem;
+            text-align: center;
+            display: flex;
+            flex-direction: column;
+            gap: 0.5rem;
+            align-items: center;
+        }
+        .broker-config-link {
+            color: var(--theme-color-soft-text);
+            font-size: 0.85rem;
+        }
+        .broker-config-link:hover {
+            color: var(--theme-color-primary);
+            text-decoration: underline;
+        }
     </style>
 </head>
 <body>
@@ -195,6 +211,13 @@
                 <div class="guest-separator">- or -</div>
                 <a id="guest-link" href="#" class="guest-link">
                     View dashboard (read-only)
+                </a>
+            </div>
+
+            <div class="broker-config-link-wrap">
+                <span class="guest-separator">- or -</span>
+                <a id="broker-config-link" class="broker-config-link" href="/pages/broker-config.html">
+                    Edit broker list configuration
                 </a>
             </div>
         </div>
