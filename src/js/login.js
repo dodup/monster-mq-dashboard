@@ -7,8 +7,10 @@
             this.loginBtn = document.getElementById('login-btn');
             this.alertContainer = document.getElementById('alert-container');
             this.brokerSelect = document.getElementById('broker-select');
+            this.secondaryActions = document.getElementById('secondary-actions');
             this.guestAccess = document.getElementById('guest-access');
             this.guestLink = document.getElementById('guest-link');
+            this.brokerConfigAccess = document.getElementById('broker-config-access');
             this.pendingLogin = false;
 
             this.bindEvents();
@@ -69,6 +71,7 @@
             }
 
             try {
+                await this.checkBrokerConfigApiAvailable();
                 await window.brokerManager.ready();
                 this.populateBrokerSelect();
                 await this.checkUserManagementEnabled();
@@ -208,6 +211,27 @@
             return ': ' + trimmed;
         }
 
+        async checkBrokerConfigApiAvailable() {
+            this.hideBrokerConfigAccess();
+
+            try {
+                var response = await fetch('/api/brokers', { cache: 'no-store' });
+                if (!response.ok) {
+                    throw new Error('BROKER_API_NOT_AVAILABLE');
+                }
+
+                var payload = await response.json();
+                var brokers = Array.isArray(payload && payload.brokers) ? payload.brokers : payload;
+                if (!Array.isArray(brokers)) {
+                    throw new Error('BROKER_API_NOT_AVAILABLE');
+                }
+
+                this.showBrokerConfigAccess();
+            } catch (error) {
+                this.hideBrokerConfigAccess();
+            }
+        }
+
         clearCachedAuthDisabled() {
             if (safeStorage.getItem('monstermq_token') === 'null') {
                 safeStorage.removeItem('monstermq_token');
@@ -220,10 +244,34 @@
 
         showGuestAccess() {
             if (this.guestAccess) this.guestAccess.style.display = 'flex';
+            this.updateSecondaryActionsLayout();
         }
 
         hideGuestAccess() {
             if (this.guestAccess) this.guestAccess.style.display = 'none';
+            this.updateSecondaryActionsLayout();
+        }
+
+        showBrokerConfigAccess() {
+            if (this.brokerConfigAccess) this.brokerConfigAccess.style.display = 'flex';
+            this.updateSecondaryActionsLayout();
+        }
+
+        hideBrokerConfigAccess() {
+            if (this.brokerConfigAccess) this.brokerConfigAccess.style.display = 'none';
+            this.updateSecondaryActionsLayout();
+        }
+
+        updateSecondaryActionsLayout() {
+            if (!this.secondaryActions) return;
+
+            var actions = Array.prototype.slice.call(this.secondaryActions.querySelectorAll('.secondary-action'));
+            var visibleActions = actions.filter(function(action) {
+                return action.style.display !== 'none';
+            });
+
+            this.secondaryActions.style.display = visibleActions.length ? 'grid' : 'none';
+            this.secondaryActions.classList.toggle('single-action', visibleActions.length === 1);
         }
 
         enterGuestMode() {
