@@ -467,6 +467,20 @@ class GraphQLDashboardClient {
         return result.brokers;
     }
 
+    async getBroker() {
+        const query = `
+            query GetBroker {
+                broker {
+                    nodeId
+                    version
+                }
+            }
+        `;
+
+        const result = await this.query(query);
+        return result.broker;
+    }
+
     async isUserManagementEnabled() {
         const query = `
             query GetBroker {

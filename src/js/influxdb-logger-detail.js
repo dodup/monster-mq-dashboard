@@ -175,7 +175,7 @@ async function generateSchemaFromExample() {
     try {
         const prompt = `Generate a MonsterMQ JSON Schema for the following. The user may provide an example JSON payload, notes, or both. Use the notes to guide your schema decisions. Return ONLY the raw JSON schema object, no explanation, no markdown, no code fences.\n\nUser input:\n${exampleJson}`;
 
-        const response = await fetch(window.graphqlClient.endpoint, {
+        const response = await fetch(await window.graphqlClient.resolveEndpoint(), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

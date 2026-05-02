@@ -575,7 +575,7 @@ class SessionManager {
             `;
 
             const headers = this.getAuthHeaders();
-            const response = await fetch(window.graphqlClient.endpoint, {
+            const response = await fetch(await window.graphqlClient.resolveEndpoint(), {
                 method: 'POST',
                 headers: headers,
                 body: JSON.stringify({

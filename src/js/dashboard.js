@@ -314,7 +314,7 @@ class DashboardManager {
     updateMetrics(brokers) {
         this.updateOverviewCards(brokers);
         this.updateBrokerTable(brokers);
-        this.updateVersionInfo(brokers);
+        this.updateVersionInfo();
     }
 
     initializeChartsWithHistory(brokers) {
@@ -656,17 +656,18 @@ class DashboardManager {
         }).join('');
     }
 
-    updateVersionInfo(brokers) {
+    async updateVersionInfo() {
         const versionElement = document.getElementById('version-info');
-        if (brokers && brokers.length > 0) {
-            const version = brokers[0].version || 'unknown';
-            const allSameVersion = brokers.every(b => b.version === version);
-            if (allSameVersion) {
-                versionElement.innerHTML = `<div style="color: var(--text-secondary);">MonsterMQ</div><div style="font-family: 'Courier New', monospace; color: var(--text-primary); font-weight: 500;">${version}</div>`;
-            } else {
-                versionElement.innerHTML = `<div style="color: var(--text-secondary);">MonsterMQ</div><div style=\"font-family: 'Courier New', monospace; color: #F59E0B; font-weight: 500;\">Mixed Versions</div>`;
-            }
-        } else {
+        if (!versionElement) return;
+
+        try {
+            const broker = await window.graphqlClient.getBroker();
+            const version = broker?.version || 'unknown';
+            const nodeId = broker?.nodeId || (window.brokerManager ? window.brokerManager.getDisplayName() : '');
+            const title = nodeId ? `Selected broker: ${nodeId}` : 'Selected broker';
+            versionElement.innerHTML = `<div style="color: var(--text-secondary);">${title}</div><div style="font-family: 'Courier New', monospace; color: var(--text-primary); font-weight: 500;">${version}</div>`;
+        } catch (error) {
+            console.warn('Failed to load selected broker version:', error);
             versionElement.innerHTML = `<div style="color: var(--text-secondary);">MonsterMQ</div><div style="font-family: 'Courier New', monospace; color: var(--text-tertiary); font-weight: 500;">unknown</div>`;
         }
     }
