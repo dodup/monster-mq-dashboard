@@ -30,6 +30,7 @@ class ArchiveGroupsManager {
                         retainedOnly
                         lastValType
                         archiveType
+                        databaseConnectionName
                         payloadFormat
                         lastValRetention
                         archiveRetention
@@ -91,7 +92,7 @@ class ArchiveGroupsManager {
         if (this.archiveGroups.length === 0) {
             tbody.innerHTML = `
                 <tr>
-                    <td colspan="8" style="text-align: center; padding: 2rem; color: var(--text-secondary);">
+                    <td colspan="9" style="text-align: center; padding: 2rem; color: var(--text-secondary);">
                         No archive groups found. Create your first archive group to get started.
                     </td>
                 </tr>
@@ -148,6 +149,7 @@ class ArchiveGroupsManager {
                     if (showAr) return this.escapeHtml(ar);
                     return 'NONE';
                 })()}</td>
+                <td>${this.escapeHtml(this.getDatabaseConnectionLabel(group))}</td>
                 <td>${this.escapeHtml(group.payloadFormat || 'DEFAULT')}</td>
                 <td>${group.retainedOnly ? 'Yes' : 'No'}</td>
                 <td style="color: #9333EA; white-space: nowrap;">${(() => {
@@ -169,6 +171,17 @@ class ArchiveGroupsManager {
                 </td>
             </tr>`;
         }).join('');
+    }
+
+    getDatabaseConnectionLabel(group) {
+        const usesDatabaseConnection =
+            group.lastValType === 'POSTGRES' ||
+            group.lastValType === 'MONGODB' ||
+            group.archiveType === 'POSTGRES' ||
+            group.archiveType === 'MONGODB';
+
+        if (!usesDatabaseConnection) return '-';
+        return group.databaseConnectionName || 'Default';
     }
 
     async toggleArchiveGroup(name, enable) {
@@ -241,6 +254,7 @@ class ArchiveGroupsManager {
                         retainedOnly
                         lastValType
                         archiveType
+                        databaseConnectionName
                         payloadFormat
                         lastValRetention
                         archiveRetention
@@ -257,6 +271,7 @@ class ArchiveGroupsManager {
                     RetainedOnly: g.retainedOnly,
                     LastValType: g.lastValType,
                     ArchiveType: g.archiveType,
+                    DatabaseConnectionName: g.databaseConnectionName || null,
                     PayloadFormat: g.payloadFormat
                 };
                 if (g.lastValRetention) obj.LastValRetention = g.lastValRetention;
@@ -315,6 +330,7 @@ if (window.graphqlClient) {
                     retainedOnly
                     lastValType
                     archiveType
+                    databaseConnectionName
                     payloadFormat
                     lastValRetention
                     archiveRetention
