@@ -179,6 +179,7 @@ class SidebarManager {
                 section: 'Configuration', sectionIcon: 'cogwheel',
                 items: [
                     { href: '/pages/archive-groups.html', icon: 'health', text: 'Archives' },
+                    { href: '/pages/database-connections.html', icon: 'database', text: 'DB Connections' },
                     { href: '/pages/jdbc-loggers.html', icon: 'database', text: 'JDBC Loggers', feature: 'JdbcLogger' },
                     { href: '/pages/influxdb-loggers.html', icon: 'database', text: 'InfluxDB Loggers', feature: 'InfluxDBLogger' },
                     { href: '/pages/timebase-loggers.html', icon: 'database', text: 'TimeBase Loggers', feature: 'TimeBaseLogger' },

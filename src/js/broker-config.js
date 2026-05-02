@@ -188,6 +188,11 @@ class BrokerConfigManager {
         if (el) el.innerHTML = html;
     }
 
+    escapeHtml(value) {
+        if (typeof value !== 'string') return value;
+        return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+    }
+
     showLoading(show) { const el = document.getElementById('loading-indicator'); if (el) el.style.display = show ? 'flex' : 'none'; }
     showError(message) {
         // Also update the inline error div if present
