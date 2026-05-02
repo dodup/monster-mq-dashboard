@@ -3,6 +3,8 @@ class ArchiveGroupDetailManager {
         this.groupName = null;
         this.isNew = false;
         this.groupData = null;
+        this.databaseConnections = [];
+        this.connectionNamesByType = {};
         this.init();
     }
 
@@ -52,6 +54,7 @@ class ArchiveGroupDetailManager {
                     retainedOnly
                     lastValType
                     archiveType
+                    databaseConnectionName
                     payloadFormat
                     lastValRetention
                     archiveRetention
@@ -89,6 +92,7 @@ class ArchiveGroupDetailManager {
         document.getElementById('group-last-val-type').value = g.lastValType || 'NONE';
         document.getElementById('group-archive-type').value = g.archiveType || 'NONE';
         document.getElementById('group-payload-format').value = g.payloadFormat || 'DEFAULT';
+        this.updateDatabaseConnectionOptions();
 
         // Retention
         document.getElementById('group-last-val-retention').value = g.lastValRetention || '';
@@ -142,21 +146,25 @@ class ArchiveGroupDetailManager {
             const result = await window.graphqlClient.query(`
                 query { brokerConfig {
                     clustered postgresUrl crateDbUrl mongoDbUrl sqlitePath kafkaServers
+                }
+                databaseConnections {
+                    name type url username database readOnly
                 } }
             `);
             const cfg = result.brokerConfig;
+            this.databaseConnections = result.databaseConnections || [];
 
             const lastValAllowed = new Set(['NONE', 'MEMORY']);
             if (cfg.clustered) lastValAllowed.add('HAZELCAST');
-            if (cfg.postgresUrl) lastValAllowed.add('POSTGRES');
+            if (cfg.postgresUrl || this.databaseConnections.some(conn => conn.type === 'POSTGRES')) lastValAllowed.add('POSTGRES');
             if (cfg.crateDbUrl) lastValAllowed.add('CRATEDB');
-            if (cfg.mongoDbUrl) lastValAllowed.add('MONGODB');
+            if (cfg.mongoDbUrl || this.databaseConnections.some(conn => conn.type === 'MONGODB')) lastValAllowed.add('MONGODB');
             if (cfg.sqlitePath) lastValAllowed.add('SQLITE');
 
             const archiveAllowed = new Set(['NONE']);
-            if (cfg.postgresUrl) archiveAllowed.add('POSTGRES');
+            if (cfg.postgresUrl || this.databaseConnections.some(conn => conn.type === 'POSTGRES')) archiveAllowed.add('POSTGRES');
             if (cfg.crateDbUrl) archiveAllowed.add('CRATEDB');
-            if (cfg.mongoDbUrl) archiveAllowed.add('MONGODB');
+            if (cfg.mongoDbUrl || this.databaseConnections.some(conn => conn.type === 'MONGODB')) archiveAllowed.add('MONGODB');
             if (cfg.sqlitePath) archiveAllowed.add('SQLITE');
             if (cfg.kafkaServers) archiveAllowed.add('KAFKA');
 
@@ -170,8 +178,72 @@ class ArchiveGroupDetailManager {
 
             filterSelect('group-last-val-type', lastValAllowed);
             filterSelect('group-archive-type', archiveAllowed);
+
+            const lastValSelect = document.getElementById('group-last-val-type');
+            const archiveSelect = document.getElementById('group-archive-type');
+            if (lastValSelect) lastValSelect.addEventListener('change', () => this.updateDatabaseConnectionOptions());
+            if (archiveSelect) archiveSelect.addEventListener('change', () => this.updateDatabaseConnectionOptions());
+            await this.updateDatabaseConnectionOptions();
         } catch (e) {
             console.warn('Failed to fetch broker config for storage filtering:', e);
+        }
+    }
+
+    async loadConnectionNames(type) {
+        if (this.connectionNamesByType[type]) return this.connectionNamesByType[type];
+        const result = await window.graphqlClient.query(`
+            query GetDatabaseConnectionNames($type: DatabaseConnectionType!) {
+                databaseConnectionNames(type: $type)
+            }
+        `, { type });
+        this.connectionNamesByType[type] = result.databaseConnectionNames || [];
+        return this.connectionNamesByType[type];
+    }
+
+    async updateDatabaseConnectionOptions() {
+        const group = document.getElementById('database-connection-group');
+        const select = document.getElementById('group-database-connection');
+        if (!group || !select) return;
+
+        const lastValType = document.getElementById('group-last-val-type')?.value;
+        const archiveType = document.getElementById('group-archive-type')?.value;
+        const requiredTypes = new Set();
+        if (lastValType === 'POSTGRES' || archiveType === 'POSTGRES') requiredTypes.add('POSTGRES');
+        if (lastValType === 'MONGODB' || archiveType === 'MONGODB') requiredTypes.add('MONGODB');
+
+        if (requiredTypes.size === 0) {
+            group.style.display = 'none';
+            select.value = '';
+            return;
+        }
+
+        if (requiredTypes.size > 1) {
+            group.style.display = 'none';
+            select.innerHTML = '<option value="">Config-file defaults</option>';
+            select.value = '';
+            return;
+        }
+
+        group.style.display = 'block';
+        const current = select.value || this.groupData?.databaseConnectionName || '';
+        select.innerHTML = '<option value="">Select connection...</option>';
+
+        const requiredType = Array.from(requiredTypes)[0];
+        try {
+            const names = await this.loadConnectionNames(requiredType);
+            names.forEach(name => {
+                const option = document.createElement('option');
+                option.value = name;
+                option.textContent = name;
+                select.appendChild(option);
+            });
+            if (current && names.includes(current)) {
+                select.value = current;
+            } else if (!current && names.includes('Default')) {
+                select.value = 'Default';
+            }
+        } catch (e) {
+            console.warn('Failed to load database connection names:', e);
         }
     }
 
@@ -184,6 +256,7 @@ class ArchiveGroupDetailManager {
             topicFilter,
             lastValType: document.getElementById('group-last-val-type').value,
             archiveType: document.getElementById('group-archive-type').value,
+            databaseConnectionName: document.getElementById('group-database-connection').value || null,
             payloadFormat: document.getElementById('group-payload-format').value,
             retainedOnly: document.getElementById('group-retained-only').checked,
             lastValRetention: document.getElementById('group-last-val-retention').value.trim() || null,
@@ -207,6 +280,17 @@ class ArchiveGroupDetailManager {
         }
         if (!data.archiveType) {
             this.showError('Archive Type is required.');
+            return false;
+        }
+        const dbTypes = new Set();
+        if (data.lastValType === 'POSTGRES' || data.archiveType === 'POSTGRES') dbTypes.add('POSTGRES');
+        if (data.lastValType === 'MONGODB' || data.archiveType === 'MONGODB') dbTypes.add('MONGODB');
+        if (dbTypes.size > 1 && data.databaseConnectionName && data.databaseConnectionName !== 'Default') {
+            this.showError('Mixed PostgreSQL and MongoDB storage cannot use a named database connection.');
+            return false;
+        }
+        if (dbTypes.size === 1 && !data.databaseConnectionName) {
+            this.showError('Database Connection is required for PostgreSQL and MongoDB archive storage.');
             return false;
         }
         // Validate lastValRetention format with MEMORY store
@@ -234,6 +318,7 @@ class ArchiveGroupDetailManager {
                 if (!input.lastValRetention) delete input.lastValRetention;
                 if (!input.archiveRetention) delete input.archiveRetention;
                 if (!input.purgeInterval) delete input.purgeInterval;
+                if (!input.databaseConnectionName) delete input.databaseConnectionName;
 
                 result = await window.graphqlClient.query(`
                     mutation CreateArchiveGroup($input: CreateArchiveGroupInput!) {

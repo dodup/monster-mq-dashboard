@@ -147,6 +147,13 @@
                             </select>
                             <small>MEMORY is only available for Last Value Type, not Archive Type</small>
                         </div>
+                        <div class="form-group" id="database-connection-group" style="display:none;">
+                            <label for="group-database-connection">Database Connection</label>
+                            <select id="group-database-connection">
+                                <option value="">Use default configuration</option>
+                            </select>
+                            <small>Used by both last-value and archive storage when PostgreSQL or MongoDB is selected</small>
+                        </div>
                         <div class="form-group">
                             <label for="group-payload-format">Payload Format</label>
                             <select id="group-payload-format">
