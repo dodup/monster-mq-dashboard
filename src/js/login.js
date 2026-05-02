@@ -219,7 +219,7 @@
         }
 
         showGuestAccess() {
-            if (this.guestAccess) this.guestAccess.style.display = 'block';
+            if (this.guestAccess) this.guestAccess.style.display = 'flex';
         }
 
         hideGuestAccess() {
