@@ -324,6 +324,33 @@ class MqttClientDetailManager {
         if (input) input.checked = true;
     }
 
+    generateClientId() {
+        const clientIdInput = document.getElementById('client-id');
+        if (!clientIdInput) return;
+
+        clientIdInput.value = `monster-bridge-${this.createUuid()}`;
+        clientIdInput.dispatchEvent(new Event('input', { bubbles: true }));
+        clientIdInput.focus();
+    }
+
+    createUuid() {
+        if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+            return window.crypto.randomUUID();
+        }
+
+        if (!window.crypto || typeof window.crypto.getRandomValues !== 'function') {
+            return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+                const r = Math.random() * 16 | 0;
+                const v = c === 'x' ? r : (r & 0x3 | 0x8);
+                return v.toString(16);
+            });
+        }
+
+        return '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c =>
+            (Number(c) ^ window.crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> Number(c) / 4).toString(16)
+        );
+    }
+
     async saveClient() {
         const form = document.getElementById('client-form');
         if (!form.checkValidity()) {
@@ -1017,6 +1044,7 @@ function goBack() {
 function showDeleteModal() { mqttClientDetailManager.showDeleteModal(); }
 function hideDeleteModal() { mqttClientDetailManager.hideDeleteModal(); }
 function confirmDeleteClient() { mqttClientDetailManager.confirmDeleteClient(); }
+function generateClientId() { mqttClientDetailManager.generateClientId(); }
 
 // Initialize
 document.addEventListener('DOMContentLoaded', () => {
